@@ -56,16 +56,14 @@ type SQLiteStore struct {
 }
 
 func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
-		return nil, err
-	}
-
-	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
-	conn, err := sql.Open("sqlite", dsn)
+	conn, err := openAndInitSQLite(dbPath)
 	if err != nil {
-		return nil, err
+		fallbackPath := filepath.Join(os.TempDir(), "gateway.db")
+		conn, err = openAndInitSQLite(fallbackPath)
+		if err != nil {
+			return nil, err
+		}
 	}
-	conn.SetMaxOpenConns(1)
 
 	s := &SQLiteStore{
 		db:  conn,
@@ -79,6 +77,23 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func openAndInitSQLite(dbPath string) (*sql.DB, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
+		return nil, err
+	}
+	dsn := dbPath + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)"
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	conn.SetMaxOpenConns(1)
+	if err := conn.Ping(); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 func (s *SQLiteStore) migrate() error {
