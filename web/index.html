@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>J&T Gateway Portal</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <!-- TOP NAVBAR -->
+  <header class="navbar">
+    <div class="nav-left">
+      <div class="brand" onclick="activateTab(isAdmin ? 'portal' : 'logs')">
+        <span class="brand-dot"></span>
+        <span>J&T Gateway Portal</span>
+      </div>
+      <nav id="mainTabBar" class="tab-bar">
+        <button id="tabBtnPortal" class="dyn-tab hidden" data-tab-id="portal" onclick="activateTab('portal')">
+          🏠 Beranda Portal
+        </button>
+        <button id="tabBtnLogs" class="dyn-tab active" data-tab-id="logs" onclick="activateTab('logs')">
+          📜 Log Tarikan (<span id="navLogCount">0</span>)
+        </button>
+        <div id="openedTabsContainer" class="opened-tabs"></div>
+      </nav>
+    </div>
+
+    <div class="nav-right">
+      <span id="sessionBadge" class="pill guest">PUBLIK • VIEW-ONLY</span>
+      <span id="tokenShort" style="font-family:monospace;font-size:0.75rem;color:#94a3b8;"></span>
+
+      <!-- Tombol saat Guest / View-Only -->
+      <button id="btnOpenLoginModal" class="btn-red" style="padding:5px 11px;font-size:0.76rem;" onclick="openLoginModal()">
+        🔑 Login Admin
+      </button>
+
+      <!-- Tombol saat Admin Aktif -->
+      <div id="sessionBtns" class="hidden" style="display:flex;gap:6px;">
+        <button class="btn-dark-sm" onclick="verifyStoredToken()">Cek Token</button>
+        <button class="btn-danger-sm" onclick="revokeToken()">Logout</button>
+      </div>
+
+      <span class="ver-tag">{{APP_VERSION}}</span>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <!-- VIEW 1: BERANDA PORTAL (KHUSUS ADMIN) -->
+    <section id="view-portal" class="hidden">
+      <div class="portal-toolbar">
+        <div>
+          <h2>Database Base Tarikan (SQLite)</h2>
+          <p>Pilih layanan untuk membuka tab baru. Setiap hasil tarikan otomatis tersimpan ke Log SQLite.</p>
+        </div>
+        <div class="toolbar-actions">
+          <input type="text" id="searchServiceInput" class="search-input" placeholder="Cari layanan / endpoint..." oninput="renderPortalGrid()" />
+          <button class="btn-red" onclick="openDbModal()">+ Tambah Base Tarikan</button>
+          <button class="btn-light" onclick="exportDatabase()">Export DB</button>
+          <button class="btn-light" onclick="document.getElementById('importDbFile').click()">Import DB</button>
+          <input type="file" id="importDbFile" accept=".json" class="hidden" onchange="importDatabase(event)" />
+        </div>
+      </div>
+
+      <div id="portalGrid" class="portal-grid"></div>
+    </section>
+
+    <!-- VIEW 2: LOG HASIL TARIKAN (PUBLIK VIEW-ONLY & ADMIN FULL ACCESS) -->
+    <section id="view-logs">
+      <div class="portal-toolbar">
+        <div>
+          <h2>Riwayat Log Hasil Tarikan</h2>
+          <p id="logSubHeader">Mode Publik (View-Only): Seluruh riwayat tarikan dapat dilihat kapan saja hingga dihapus oleh Administrator.</p>
+        </div>
+        <div class="toolbar-actions">
+          <input type="text" id="searchLogInput" class="search-input" placeholder="Cari AWB / layanan / waktu..." oninput="renderLogsTable()" />
+          <select id="filterLogService" class="search-input" style="min-width:170px;" onchange="renderLogsTable()">
+            <option value="">Semua Layanan</option>
+          </select>
+          <button class="btn-light" onclick="loadLogsFromServer()">↻ Refresh Log</button>
+          <button id="btnClearAllLogs" class="btn-light hidden" style="color:#dc2626;border-color:#fecaca;" onclick="clearAllLogsAdmin()">🗑 Hapus Semua Log</button>
+        </div>
+      </div>
+
+      <div class="jms-main" style="margin-bottom:16px;">
+        <div id="logsTableWrap" class="table-wrap" style="max-height:360px;">
+          <div class="empty-state">Memuat riwayat log dari SQLite...</div>
+        </div>
+      </div>
+
+      <!-- PANEL DETAIL LOG YANG DIPILIH -->
+      <div id="logDetailSection" class="jms-main hidden">
+        <div class="jms-topbar" style="background:#f8fafc;">
+          <div class="awb-title-group">
+            <span class="awb-title" id="logDetailTitle">Detail Log #-</span>
+            <span id="logDetailBadge" class="status-tag">-</span>
+            <span id="logDetailMeta" style="font-size:0.78rem;color:#64748b;font-family:monospace;"></span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn-light" onclick="toggleLogPayloadBox()">Lihat Payload Request</button>
+            <button class="btn-light" onclick="copySelectedLogJson()">Copy JSON</button>
+            <button class="btn-light" onclick="downloadSelectedLogJson()">Download .json</button>
+            <button id="btnDeleteSelectedLog" class="btn-light hidden" style="color:#dc2626;border-color:#fecaca;" onclick="deleteCurrentLogDetail()">🗑 Hapus Log Ini</button>
+          </div>
+        </div>
+
+        <pre id="logPayloadBox" class="raw-box hidden" style="border-bottom:1px solid #334155;max-height:180px;"></pre>
+        <div id="logDetailViewerBody"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: WORKSPACE CONTAINER (TAB LAYANAN YANG DIPILIH ADMIN) -->
+    <section id="view-workspace" class="hidden">
+      <div id="workspacePanes"></div>
+    </section>
+  </main>
+
+  <!-- MODAL LOGIN ADMIN (AUTHTOKEN) -->
+  <div id="loginModal" class="popup-backdrop hidden" onclick="if(event.target.id==='loginModal') closeLoginModal()">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="popup-head">
+        <span class="popup-title">Login Administrator (AuthToken)</span>
+        <button class="popup-close" onclick="closeLoginModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin:0;font-size:0.84rem;color:#475569;line-height:1.45;">
+          Masukkan 32 karakter <code>authtoken</code> aktif untuk membuka hak akses penuh (eksekusi tarikan baru, kelola database tarikan, dan hapus log).
+        </p>
+        <div>
+          <input type="text" id="tokenInput" class="input-full" maxlength="32" placeholder="Masukkan 32 karakter authtoken..." autocomplete="off" />
+          <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:#64748b;margin-top:6px;">
+            <span>Verifikasi: /authn/checkToken</span>
+            <span id="tokenCount">0 / 32</span>
+          </div>
+        </div>
+        <div id="gateAlert" class="alert-err hidden" style="margin-top:0;"></div>
+      </div>
+      <div class="popup-foot">
+        <button class="btn-dark-sm" onclick="closeLoginModal()">Batal (Tetap View-Only)</button>
+        <button id="saveTokenBtn" class="btn-red" style="padding:6px 14px;" onclick="submitNewToken()">Verifikasi & Masuk Admin</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: TAMBAH / EDIT BASE TARIKAN DATABASE -->
+  <div id="dbModal" class="popup-backdrop hidden" onclick="if(event.target.id==='dbModal') closeDbModal()">
+    <div class="modal-card">
+      <div class="popup-head">
+        <span id="dbModalTitle" class="popup-title">Tambah Base Tarikan Baru</span>
+        <button class="popup-close" onclick="closeDbModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid-2">
+          <div>
+            <label class="field-lbl">ID Unik (slug tanpa spasi) *</label>
+            <input type="text" id="dbId" class="input-sm" placeholder="contoh: detail_order" />
+          </div>
+          <div>
+            <label class="field-lbl">Nama Layanan *</label>
+            <input type="text" id="dbName" class="input-sm" placeholder="contoh: Detail Order (statusQuery)" />
+          </div>
+          <div>
+            <label class="field-lbl">Kategori</label>
+            <input type="text" id="dbCategory" class="input-sm" placeholder="contoh: ORDER / MONITORING" />
+          </div>
+          <div class="form-grid-2" style="gap:8px;">
+            <div>
+              <label class="field-lbl">HTTP Method</label>
+              <select id="dbMethod" class="input-sm">
+                <option value="POST">POST</option>
+                <option value="GET">GET</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-lbl">Tipe Tampilan</label>
+              <select id="dbRenderer" class="input-sm">
+                <option value="universal">Universal (Tabel + JSON)</option>
+                <option value="jms_tracking">JMS Tracking Timeline</option>
+                <option value="auth_check">AuthToken Checker</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label class="field-lbl">Request URL *</label>
+          <input type="text" id="dbUrl" class="input-sm" placeholder="https://jmsgw.jntexpress.id/..." />
+        </div>
+
+        <div>
+          <label class="field-lbl">Deskripsi Singkat</label>
+          <input type="text" id="dbDesc" class="input-sm" placeholder="Keterangan fungsi tarikan ini..." />
+        </div>
+
+        <div>
+          <label class="field-lbl">Custom Headers (JSON Object — authtoken otomatis disisipkan)</label>
+          <textarea id="dbHeaders" class="code-textarea" rows="5"></textarea>
+        </div>
+
+        <div>
+          <label class="field-lbl">Base Payload Template (JSON — gunakan <code>"{{nama_field}}"</code> untuk input dinamis, atau <code>null</code> untuk GET)</label>
+          <textarea id="dbPayload" class="code-textarea" rows="6"></textarea>
+        </div>
+
+        <div>
+          <label class="field-lbl">Definisi Form Input (JSON Array — type: <code>text</code> | <code>textarea_list</code> | <code>number</code>)</label>
+          <textarea id="dbFields" class="code-textarea" rows="6"></textarea>
+        </div>
+      </div>
+      <div class="popup-foot">
+        <button class="btn-dark-sm" onclick="closeDbModal()">Batal</button>
+        <button class="btn-red" style="padding:6px 14px;" onclick="saveDbForm()">Simpan ke SQLite</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- POPUP MODAL DETAIL (TRACKING 【】 & ROW INFO) -->
+  <div id="infoPopup" class="popup-backdrop hidden" onclick="if(event.target.id==='infoPopup') closePopup()">
+    <div class="popup-card">
+      <div class="popup-head">
+        <span id="popupTitle" class="popup-title">Detail Informasi</span>
+        <button class="popup-close" onclick="closePopup()">✕</button>
+      </div>
+      <div id="popupBody" class="popup-body"></div>
+      <div class="popup-foot">
+        <button id="popupCopyBtn" class="btn-dark-sm" onclick="copyPopupMainValue()">Copy Nilai</button>
+        <button class="btn-red" style="padding:5px 12px;font-size:0.75rem;" onclick="closePopup()">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/app.js"></script>
+  <script src="/js/services/tracking.js"></script>
+  <script src="/js/services/universal.js"></script>
+</body>
+</html>
