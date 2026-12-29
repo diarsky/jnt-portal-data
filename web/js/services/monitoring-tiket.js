@@ -1,7 +1,8 @@
 // web/js/services/monitoring-tiket.js
+// Classic script mengikuti pola tracking.js & universal.js (tanpa ES module export)
 
-export const MONITORING_TIKET_CONFIG = {
-  id: 'monitoring-tiket',
+const MONITORING_TIKET_CONFIG = {
+  id: 'monitoring_tiket',
   name: 'Monitoring Tiket',
   endpoint: '/servicequality/workOrder/page',
   method: 'POST',
@@ -20,7 +21,7 @@ export const MONITORING_TIKET_CONFIG = {
 };
 
 // 54 field sesuai urutan dan masking (array agar label duplikat "Nama Pelanggan" tidak saling menimpa)
-export const MONITORING_TIKET_FIELDS = [
+const MONITORING_TIKET_FIELDS = [
   { key: 'workOrderNo', label: 'No. WO' },
   { key: 'waybillNo', label: 'No. Waybill' },
   { key: 'orderSourceName', label: 'Sumber Order' },
@@ -77,22 +78,29 @@ export const MONITORING_TIKET_FIELDS = [
   { key: 'responsibleSalespersonName', label: 'Nama Sales' },
 ];
 
+function getTodayDateStr() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return y + '-' + m + '-' + d;
+}
+
 /**
  * Bangun payload POST workOrder/page.
  * Catatan: field "oderType" dipertahankan sesuai API J&T.
  */
-export function buildMonitoringTiketPayload({
-  current = 1,
-  size = MONITORING_TIKET_CONFIG.defaultSize,
-  startDate = getTodayStr(),
-  endDate = getTodayStr(),
-} = {}) {
-  const start = `${startDate} 00:00:00`;
-  const end = `${endDate} 23:59:59`;
-  const pageSize = Number(size) > 0 ? Number(size) : MONITORING_TIKET_CONFIG.defaultSize;
+function buildMonitoringTiketPayload(opts) {
+  opts = opts || {};
+  const current = Number(opts.current) > 0 ? Number(opts.current) : 1;
+  const pageSize = Number(opts.size) > 0 ? Number(opts.size) : MONITORING_TIKET_CONFIG.defaultSize;
+  const startDate = opts.startDate || getTodayDateStr();
+  const endDate = opts.endDate || getTodayDateStr();
+  const start = startDate + ' 00:00:00';
+  const end = endDate + ' 23:59:59';
 
   return {
-    current,
+    current: current,
     size: pageSize,
     otherType: 0,
     orderNoList: [],
@@ -111,97 +119,201 @@ export function buildMonitoringTiketPayload({
   };
 }
 
-/**
- * Tarik seluruh data secara berpaginasi hingga halaman terakhir.
- * `baseUrl` dapat diisi base URL API gateway atau endpoint proxy backend Go.
- */
-export async function fetchAllMonitoringTiket({
-  authtoken,
-  baseUrl = '',
-  size = MONITORING_TIKET_CONFIG.defaultSize,
-  startDate = getTodayStr(),
-  endDate = getTodayStr(),
-  fetcher = defaultFetcher,
-  onProgress,
-} = {}) {
-  const pageSize = Number(size) > 0 ? Number(size) : MONITORING_TIKET_CONFIG.defaultSize;
-  const targetUrl = `${baseUrl}${MONITORING_TIKET_CONFIG.endpoint}`;
-  const allRows = [];
-  let current = 1;
-  let total = null;
-
-  while (true) {
-    const payload = buildMonitoringTiketPayload({ current, size: pageSize, startDate, endDate });
-    const headers = {
-      ...MONITORING_TIKET_CONFIG.headers,
-      authtoken,
-    };
-
-    const json = await fetcher(targetUrl, {
-      method: MONITORING_TIKET_CONFIG.method,
-      headers,
-      body: JSON.stringify(payload),
-    });
-
-    const data = json?.data ?? json ?? {};
-    const records = Array.isArray(data.records)
-      ? data.records
-      : Array.isArray(data.list)
-        ? data.list
-        : [];
-
-    if (total === null && typeof data.total === 'number') {
-      total = data.total;
-    }
-
-    allRows.push(...records);
-    if (typeof onProgress === 'function') {
-      onProgress({ current, fetched: allRows.length, total });
-    }
-
-    if (records.length === 0 || records.length < pageSize) break;
-    if (total !== null && allRows.length >= total) break;
-
-    current += 1;
+function buildMonitoringTiketTableHtml(records) {
+  if (!Array.isArray(records) || records.length === 0) {
+    return '<div class="empty-state">Tidak ada data Monitoring Tiket pada rentang waktu ini.</div>';
   }
+  const headHtml = MONITORING_TIKET_FIELDS.map(function (f) {
+    return '<th>' + escapeHtml(f.label) + '</th>';
+  }).join('');
 
-  return allRows.map(maskMonitoringTiketRow);
+  const bodyHtml = records.map(function (raw, idx) {
+    const tds = MONITORING_TIKET_FIELDS.map(function (f) {
+      const val = (raw && raw[f.key] != null) ? raw[f.key] : '';
+      return '<td style="white-space:nowrap;">' + escapeHtml(String(val)) + '</td>';
+    }).join('');
+    return '<tr><td class="col-no">' + (idx + 1) + '</td>' + tds + '</tr>';
+  }).join('');
+
+  return (
+    '<div class="table-wrap" style="max-height:520px;overflow:auto;">' +
+      '<table class="jms-table">' +
+        '<thead><tr><th class="col-no">#</th>' + headHtml + '</tr></thead>' +
+        '<tbody>' + bodyHtml + '</tbody>' +
+      '</table>' +
+    '</div>'
+  );
 }
 
-/**
- * Filter & masking ke array kolom { key, label, value } agar urutan dan duplikat label aman
- * untuk tampilan tabel maupun export CSV/XLSX.
- */
-export function maskMonitoringTiketRow(raw = {}) {
-  return MONITORING_TIKET_FIELDS.map(({ key, label }) => ({
-    key,
-    label,
-    value: raw[key] ?? '',
-  }));
+function exportMonitoringTiketCsv(records, filename) {
+  const esc = function (v) {
+    const s = String(v == null ? '' : v);
+    if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  };
+  const headerLine = MONITORING_TIKET_FIELDS.map(function (f) { return esc(f.label); }).join(',');
+  const lines = (records || []).map(function (raw) {
+    return MONITORING_TIKET_FIELDS.map(function (f) {
+      return esc((raw && raw[f.key] != null) ? raw[f.key] : '');
+    }).join(',');
+  });
+  const csv = '\uFEFF' + [headerLine].concat(lines).join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename || ('monitoring-tiket-' + getTodayDateStr() + '.csv');
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
-export function getMonitoringTiketHeaders() {
-  return MONITORING_TIKET_FIELDS.map((f) => f.label);
+function extractRecordsFromResponse(json) {
+  const data = (json && json.data) ? json.data : (json || {});
+  if (Array.isArray(data.records)) return { records: data.records, total: typeof data.total === 'number' ? data.total : null };
+  if (Array.isArray(data.list)) return { records: data.list, total: typeof data.total === 'number' ? data.total : null };
+  if (Array.isArray(data)) return { records: data, total: data.length };
+  return { records: [], total: null };
 }
 
-export function toMonitoringTiketMatrix(maskedRows = []) {
-  const headers = getMonitoringTiketHeaders();
-  const body = maskedRows.map((row) => row.map((col) => col.value));
-  return [headers, ...body];
-}
-
-async function defaultFetcher(url, options) {
-  const res = await fetch(url, options);
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} saat mengakses ${url}`);
+function renderMonitoringTiketLogViewer(container, parsedJson) {
+  const extracted = extractRecordsFromResponse(parsedJson);
+  const records = extracted.records;
+  const wrap = document.createElement('div');
+  wrap.innerHTML =
+    '<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #e2e8f0;background:#fff;">' +
+      '<span style="font-size:0.84rem;color:#334155;">Total Data: <strong>' + records.length + '</strong> baris (54 kolom masked)</span>' +
+      '<button class="btn-light btn-xs" data-action="export-csv">Export CSV</button>' +
+    '</div>' +
+    buildMonitoringTiketTableHtml(records);
+  const btn = wrap.querySelector('[data-action="export-csv"]');
+  if (btn) {
+    btn.onclick = function () { exportMonitoringTiketCsv(records); };
   }
-  return res.json();
+  container.innerHTML = '';
+  container.appendChild(wrap);
 }
 
-function getTodayStr() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function mountMonitoringTiketPane(pane, cfg) {
+  const today = getTodayDateStr();
+  const svcId = cfg.id;
+  let lastRecords = [];
+
+  pane.innerHTML =
+    '<div class="jms-main">' +
+      '<div class="jms-topbar" style="flex-wrap:wrap;gap:10px;">' +
+        '<div class="awb-title-group">' +
+          '<span class="awb-title">' + escapeHtml(cfg.name || 'Monitoring Tiket') + '</span>' +
+          '<span class="status-tag">POST workOrder/page</span>' +
+        '</div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">' +
+          '<label style="font-size:0.78rem;color:#475569;">Mulai <input type="date" id="mt-start-' + svcId + '" class="input-sm" value="' + today + '" style="width:auto;" /></label>' +
+          '<label style="font-size:0.78rem;color:#475569;">Selesai <input type="date" id="mt-end-' + svcId + '" class="input-sm" value="' + today + '" style="width:auto;" /></label>' +
+          '<label style="font-size:0.78rem;color:#475569;">Size <input type="number" id="mt-size-' + svcId + '" class="input-sm" min="1" max="500" value="100" style="width:82px;" /></label>' +
+          '<button class="btn-red" id="mt-run-' + svcId + '">Tarik Semua Data</button>' +
+          '<button class="btn-light" id="mt-export-' + svcId + '" disabled>Export CSV</button>' +
+        '</div>' +
+      '</div>' +
+      '<div id="mt-status-' + svcId + '" style="padding:8px 14px;font-size:0.8rem;color:#64748b;border-bottom:1px solid #e2e8f0;background:#f8fafc;">Siap menarik seluruh data Monitoring Tiket (full pagination, default size 100).</div>' +
+      '<div id="mt-result-' + svcId + '"><div class="empty-state">Klik "Tarik Semua Data" untuk memulai.</div></div>' +
+    '</div>';
+
+  const btnRun = pane.querySelector('#mt-run-' + svcId);
+  const btnExport = pane.querySelector('#mt-export-' + svcId);
+  const statusEl = pane.querySelector('#mt-status-' + svcId);
+  const resultEl = pane.querySelector('#mt-result-' + svcId);
+
+  btnExport.onclick = function () {
+    exportMonitoringTiketCsv(lastRecords, 'monitoring-tiket-' + today + '.csv');
+  };
+
+  btnRun.onclick = async function () {
+    if (!currentToken) {
+      alert('Silakan login Admin (authtoken) terlebih dahulu.');
+      return;
+    }
+    const startDate = pane.querySelector('#mt-start-' + svcId).value || today;
+    const endDate = pane.querySelector('#mt-end-' + svcId).value || today;
+    const size = Number(pane.querySelector('#mt-size-' + svcId).value) || 100;
+    const targetUrl = cfg.url || MONITORING_TIKET_CONFIG.endpoint;
+    const headers = Object.assign({}, MONITORING_TIKET_CONFIG.headers, cfg.headers || {}, { authtoken: currentToken });
+
+    btnRun.disabled = true;
+    btnExport.disabled = true;
+    lastRecords = [];
+    const t0 = performance.now();
+    let current = 1;
+    let total = null;
+    let lastHttpStatus = 200;
+    let isSuccess = true;
+    let firstPayload = null;
+
+    try {
+      while (true) {
+        const payload = buildMonitoringTiketPayload({ current: current, size: size, startDate: startDate, endDate: endDate });
+        if (!firstPayload) firstPayload = payload;
+        statusEl.textContent = 'Menarik halaman ' + current + ' (size ' + size + ')... terkumpul ' + lastRecords.length + (total !== null ? ' / ' + total : '') + ' data.';
+
+        const res = await fetch(targetUrl, {
+          method: cfg.method || 'POST',
+          headers: headers,
+          body: JSON.stringify(payload),
+        });
+        lastHttpStatus = res.status;
+        if (!res.ok) {
+          isSuccess = false;
+          throw new Error('HTTP ' + res.status);
+        }
+        const json = await res.json();
+        const extracted = extractRecordsFromResponse(json);
+        if (total === null && extracted.total !== null) total = extracted.total;
+        lastRecords = lastRecords.concat(extracted.records);
+
+        if (extracted.records.length === 0 || extracted.records.length < size) break;
+        if (total !== null && lastRecords.length >= total) break;
+        current += 1;
+      }
+
+      const elapsed = Math.round(performance.now() - t0);
+      statusEl.textContent = 'Selesai: ' + lastRecords.length + ' data terkumpul dari ' + current + ' halaman dalam ' + elapsed + ' ms.';
+      resultEl.innerHTML = buildMonitoringTiketTableHtml(lastRecords);
+      btnExport.disabled = lastRecords.length === 0;
+
+      if (typeof recordTarikanLog === 'function') {
+        await recordTarikanLog({
+          tarikan_id: cfg.id,
+          tarikan_name: cfg.name || 'Monitoring Tiket',
+          renderer: 'monitoring_tiket',
+          method: cfg.method || 'POST',
+          url: targetUrl,
+          request_payload: JSON.stringify(firstPayload),
+          response_json: JSON.stringify({ data: { total: lastRecords.length, records: lastRecords } }),
+          keywords_summary: startDate + ' s/d ' + endDate + ' (size ' + size + ', total ' + lastRecords.length + ')',
+          http_status: lastHttpStatus,
+          elapsed_ms: elapsed,
+          is_success: isSuccess,
+        });
+      }
+    } catch (err) {
+      const elapsed = Math.round(performance.now() - t0);
+      statusEl.textContent = 'Gagal: ' + err.message;
+      resultEl.innerHTML = '<div class="empty-state" style="color:#dc2626;">Gagal menarik data: ' + escapeHtml(err.message) + '</div>';
+      if (typeof recordTarikanLog === 'function') {
+        await recordTarikanLog({
+          tarikan_id: cfg.id,
+          tarikan_name: cfg.name || 'Monitoring Tiket',
+          renderer: 'monitoring_tiket',
+          method: cfg.method || 'POST',
+          url: targetUrl,
+          request_payload: JSON.stringify(firstPayload || buildMonitoringTiketPayload({ current: 1, size: size, startDate: startDate, endDate: endDate })),
+          response_json: JSON.stringify({ error: err.message }),
+          keywords_summary: startDate + ' s/d ' + endDate + ' (ERROR)',
+          http_status: lastHttpStatus,
+          elapsed_ms: elapsed,
+          is_success: false,
+        });
+      }
+    } finally {
+      btnRun.disabled = false;
+    }
+  };
 }
