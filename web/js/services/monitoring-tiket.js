@@ -21,6 +21,7 @@ const MONITORING_TIKET_CONFIG = {
 
 const MT_COL_PREFS_KEY = 'jnt_mt_col_prefs_v2';
 const MT_FIXED_FILTERS_KEY = 'jnt_mt_fixed_filters_v1';
+const MT_PENDING_FIXED_FILTERS_KEY = 'jnt_mt_pending_fixed_filters_v1';
 
 // 99 field aktif default sesuai urutan & masking custom.
 // Field di luar daftar ini yang ditemukan dari API otomatis berstatus inactive (visible: false).
@@ -126,9 +127,36 @@ const MONITORING_TIKET_FIELDS = [
   { id: 'c_99', key: 'finReturnDescription', label: 'Alasan Gagal Mutasi Bank' },
 ];
 
-const DEFAULT_FIXED_FILTERS = [
-  { key: 'statusName', values: ['Pending', 'Processing', 'To be assigned'] },
+const DEFAULT_FIXED_FILTERS = {
+  mode: 'AND',
+  rules: [{ key: 'statusName', values: ['Pending', 'Processing', 'To be assigned'] }],
+};
+
+const PENDING_DEFAULT_DP_VALUES = [
+  'HQ',
+  'AGENT 18',
+  'AGENT18',
+  'TCCLP241',
+  'ADIPALA',
+  'CILACAP',
+  'CLP03A',
+  'KROYA',
+  'MERTASINGA',
+  'NUSAWUNGU',
+  'SALIWANGI',
 ];
+
+const DEFAULT_PENDING_FIXED_FILTERS = {
+  mode: 'OR',
+  rules: [
+    { key: 'acceptNetworkName', values: PENDING_DEFAULT_DP_VALUES.slice() },
+    { key: 'dutyNetworkName', values: PENDING_DEFAULT_DP_VALUES.slice() },
+    { key: 'secondDutyNetworkName', values: PENDING_DEFAULT_DP_VALUES.slice() },
+    { key: 'oldAcceptNetworkName', values: PENDING_DEFAULT_DP_VALUES.slice() },
+    { key: 'transferNetworkName', values: PENDING_DEFAULT_DP_VALUES.slice() },
+    { key: 'firstProcessNetworkName', values: PENDING_DEFAULT_DP_VALUES.slice() },
+  ],
+};
 
 // Inject CSS sekali
 (function ensureMonitoringTiketStyles() {
@@ -195,6 +223,9 @@ const DEFAULT_FIXED_FILTERS = [
     .mt-chip { display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:999px; background:#e2e8f0; color:#1e293b; font-size:0.74rem; }
     .mt-chip button { border:none; background:transparent; cursor:pointer; color:#64748b; font-size:0.74rem; padding:0; line-height:1; }
     .mt-chip button:hover { color:#dc2626; }
+    .mt-mode-group { display:inline-flex; border:1px solid #cbd5e1; border-radius:6px; overflow:hidden; }
+    .mt-mode-btn { border:none; background:#fff; padding:4px 12px; font-size:0.76rem; font-weight:700; cursor:pointer; color:#475569; }
+    .mt-mode-btn.active { background:#dc2626; color:#fff; }
   `;
   document.head.appendChild(style);
 })();
@@ -297,21 +328,48 @@ function mergeDiscoveredFields(colPrefs, records) {
   return colPrefs;
 }
 
-function loadFixedFilters() {
+function cloneFixedConfig(cfg) {
+  return {
+    mode: cfg && cfg.mode === 'OR' ? 'OR' : 'AND',
+    rules: (cfg && Array.isArray(cfg.rules) ? cfg.rules : [])
+      .filter(function (r) { return r && r.key && Array.isArray(r.values) && r.values.length > 0; })
+      .map(function (r) { return { key: r.key, values: r.values.slice() }; }),
+  };
+}
+
+function getFixedFilterMeta(serviceId) {
+  if (serviceId === 'monitoring_tiket_pending') {
+    return {
+      storageKey: MT_PENDING_FIXED_FILTERS_KEY,
+      defaults: DEFAULT_PENDING_FIXED_FILTERS,
+    };
+  }
+  return {
+    storageKey: MT_FIXED_FILTERS_KEY,
+    defaults: DEFAULT_FIXED_FILTERS,
+  };
+}
+
+function loadFixedFilterConfig(serviceId) {
+  const meta = getFixedFilterMeta(serviceId);
   try {
-    const raw = localStorage.getItem(MT_FIXED_FILTERS_KEY);
-    if (!raw) return DEFAULT_FIXED_FILTERS.map(function (r) { return { key: r.key, values: r.values.slice() }; });
+    const raw = localStorage.getItem(meta.storageKey);
+    if (!raw) return cloneFixedConfig(meta.defaults);
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return DEFAULT_FIXED_FILTERS.map(function (r) { return { key: r.key, values: r.values.slice() }; });
-    return parsed.filter(function (r) { return r && r.key && Array.isArray(r.values) && r.values.length > 0; });
+    if (Array.isArray(parsed)) {
+      // Kompatibilitas format lama (array rules saja)
+      return cloneFixedConfig({ mode: meta.defaults.mode, rules: parsed });
+    }
+    return cloneFixedConfig(parsed);
   } catch (_) {
-    return DEFAULT_FIXED_FILTERS.map(function (r) { return { key: r.key, values: r.values.slice() }; });
+    return cloneFixedConfig(meta.defaults);
   }
 }
 
-function saveFixedFilters(rules) {
+function saveFixedFilterConfig(serviceId, config) {
+  const meta = getFixedFilterMeta(serviceId);
   try {
-    localStorage.setItem(MT_FIXED_FILTERS_KEY, JSON.stringify(rules));
+    localStorage.setItem(meta.storageKey, JSON.stringify(cloneFixedConfig(config)));
   } catch (_) {}
 }
 
@@ -324,9 +382,6 @@ function getRawFieldValue(raw, col) {
   return val == null ? '' : val;
 }
 
-/**
- * Warna badge status tiket sesuai pola Monitoring Tiket J&T.
- */
 function renderStatusBadge(val) {
   const s = String(val == null ? '' : val).trim();
   if (!s) return '';
@@ -355,11 +410,8 @@ function parseDurationToSeconds(val) {
   if (/^\d+$/.test(s)) return parseInt(s, 10);
   let total = 0;
   let matched = false;
-  const dMatch = s.match(/(\d+)\s*[dDhH]\s*(?=\d|$)/);
-  if (dMatch && /[dD]/.test(s)) {
-    const dm = s.match(/(\d+)\s*[dD]/);
-    if (dm) { total += parseInt(dm[1], 10) * 86400; matched = true; }
-  }
+  const dm = s.match(/(\d+)\s*[dD]/);
+  if (dm) { total += parseInt(dm[1], 10) * 86400; matched = true; }
   const hm = s.match(/(\d+)\s*[hHjJ]/);
   if (hm) { total += parseInt(hm[1], 10) * 3600; matched = true; }
   const mm = s.match(/(\d+)\s*[mM]/);
@@ -392,7 +444,7 @@ function buildMonitoringTiketPayload(opts) {
   const start = startDate + ' 00:00:00';
   const end = endDate + ' 23:59:59';
 
-  return {
+  const payload = {
     current: current,
     size: pageSize,
     otherType: 0,
@@ -410,6 +462,21 @@ function buildMonitoringTiketPayload(opts) {
     appealStatus: [],
     countryId: '1',
   };
+
+  if (opts.statusList && Array.isArray(opts.statusList) && opts.statusList.length > 0) {
+    payload.statusList = opts.statusList;
+  }
+  return payload;
+}
+
+function downloadBlobFile(content, mimeType, filename) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 function exportMonitoringTiketCsv(records, filename, colPrefs) {
@@ -426,13 +493,29 @@ function exportMonitoringTiketCsv(records, filename, colPrefs) {
     }).join(',');
   });
   const csv = '\uFEFF' + [headerLine].concat(lines).join('\r\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename || ('monitoring-tiket-' + getTodayDateStr() + '.csv');
-  a.click();
-  URL.revokeObjectURL(url);
+  downloadBlobFile(csv, 'text/csv;charset=utf-8;', filename || ('monitoring-tiket-' + getTodayDateStr() + '.csv'));
+}
+
+function exportMonitoringTiketPureCsv(records, filename) {
+  const cols = MONITORING_TIKET_FIELDS;
+  const esc = function (v) {
+    const s = String(v == null ? '' : v);
+    if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  };
+  const headerLine = cols.map(function (f) { return esc(f.label); }).join(',');
+  const lines = (records || []).map(function (raw) {
+    return cols.map(function (f) {
+      return esc(getRawFieldValue(raw, f));
+    }).join(',');
+  });
+  const csv = '\uFEFF' + [headerLine].concat(lines).join('\r\n');
+  downloadBlobFile(csv, 'text/csv;charset=utf-8;', filename || ('monitoring-tiket-murni-' + getTodayDateStr() + '.csv'));
+}
+
+function exportMonitoringTiketJson(records, filename) {
+  const data = { total: (records || []).length, records: records || [] };
+  downloadBlobFile(JSON.stringify(data, null, 2), 'application/json;charset=utf-8;', filename || ('monitoring-tiket-' + getTodayDateStr() + '.json'));
 }
 
 function extractRecordsFromResponse(json) {
@@ -573,11 +656,12 @@ function openColumnManagerModal(prefs, onSave) {
   };
 }
 
-function openFixedFilterModal(colPrefs, rules, allRecords, onSave) {
+function openFixedFilterModal(serviceId, colPrefs, currentConfig, onSave) {
   const existing = document.getElementById('mt-fixed-modal');
   if (existing) existing.remove();
 
-  const working = rules.map(function (r) { return { key: r.key, values: r.values.slice() }; });
+  const meta = getFixedFilterMeta(serviceId);
+  const working = cloneFixedConfig(currentConfig);
   const keyToLabel = {};
   colPrefs.forEach(function (c) {
     if (!keyToLabel[c.key]) keyToLabel[c.key] = c.label;
@@ -592,13 +676,23 @@ function openFixedFilterModal(colPrefs, rules, allRecords, onSave) {
   backdrop.id = 'mt-fixed-modal';
   backdrop.className = 'popup-backdrop';
   backdrop.innerHTML =
-    '<div class="modal-card" style="max-width:560px;width:95%;">' +
+    '<div class="modal-card" style="max-width:600px;width:95%;">' +
       '<div class="popup-head">' +
         '<span class="popup-title">Filter Fixed (Otomatis Aktif Setelah Tarik Data)</span>' +
         '<button class="popup-close" data-act="close">✕</button>' +
       '</div>' +
       '<div class="modal-body" style="padding:12px 14px;">' +
-        '<div id="mt-fixed-list" style="max-height:42vh;overflow:auto;"></div>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;padding:8px 10px;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;flex-wrap:wrap;gap:8px;">' +
+          '<div style="font-size:0.78rem;color:#334155;">' +
+            '<strong>Mode Kombinasi Antar Kolom:</strong><br/>' +
+            '<span style="color:#64748b;">OR = salah satu kolom cocok • AND = semua kolom harus cocok</span>' +
+          '</div>' +
+          '<div class="mt-mode-group">' +
+            '<button class="mt-mode-btn' + (working.mode === 'AND' ? ' active' : '') + '" data-mode="AND">AND</button>' +
+            '<button class="mt-mode-btn' + (working.mode === 'OR' ? ' active' : '') + '" data-mode="OR">OR</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="mt-fixed-list" style="max-height:38vh;overflow:auto;"></div>' +
         '<div style="border-top:1px solid #e2e8f0;padding-top:10px;margin-top:8px;">' +
           '<div style="font-size:0.78rem;font-weight:700;margin-bottom:6px;">Tambah / Edit Aturan Filter Fixed</div>' +
           '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
@@ -607,7 +701,7 @@ function openFixedFilterModal(colPrefs, rules, allRecords, onSave) {
                 return '<option value="' + escapeHtml(c.key) + '">' + escapeHtml(c.label) + ' (' + escapeHtml(c.key) + ')</option>';
               }).join('') +
             '</select>' +
-            '<input type="text" id="mt-fixed-val" class="input-sm" placeholder="Nilai (pisahkan koma, cth: Pending, Processing)" style="flex:2;min-width:200px;" />' +
+            '<input type="text" id="mt-fixed-val" class="input-sm" placeholder="Nilai (pisahkan koma, cth: HQ, AGENT 18, CILACAP)" style="flex:2;min-width:200px;" />' +
             '<button class="btn-dark-sm" data-act="add-rule">+ Tambah</button>' +
           '</div>' +
         '</div>' +
@@ -623,14 +717,24 @@ function openFixedFilterModal(colPrefs, rules, allRecords, onSave) {
   const listEl = backdrop.querySelector('#mt-fixed-list');
   const colSel = backdrop.querySelector('#mt-fixed-col');
   const valInput = backdrop.querySelector('#mt-fixed-val');
+  const modeBtns = backdrop.querySelectorAll('[data-mode]');
+
+  modeBtns.forEach(function (btn) {
+    btn.onclick = function () {
+      working.mode = btn.getAttribute('data-mode');
+      modeBtns.forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-mode') === working.mode);
+      });
+    };
+  });
 
   function renderRules() {
-    if (working.length === 0) {
+    if (working.rules.length === 0) {
       listEl.innerHTML = '<div style="font-size:0.8rem;color:#64748b;padding:8px 0;">Belum ada filter fixed. Semua data akan tampil saat tarik data.</div>';
       return;
     }
     listEl.innerHTML = '';
-    working.forEach(function (rule, rIdx) {
+    working.rules.forEach(function (rule, rIdx) {
       const box = document.createElement('div');
       box.className = 'mt-fixed-rule';
       const label = keyToLabel[rule.key] || rule.key;
@@ -647,13 +751,13 @@ function openFixedFilterModal(colPrefs, rules, allRecords, onSave) {
         chip.innerHTML = escapeHtml(v) + ' <button title="Hapus nilai">✕</button>';
         chip.querySelector('button').onclick = function () {
           rule.values.splice(vIdx, 1);
-          if (rule.values.length === 0) working.splice(rIdx, 1);
+          if (rule.values.length === 0) working.rules.splice(rIdx, 1);
           renderRules();
         };
         chipsEl.appendChild(chip);
       });
       box.querySelector('[data-del-rule]').onclick = function () {
-        working.splice(rIdx, 1);
+        working.rules.splice(rIdx, 1);
         renderRules();
       };
       listEl.appendChild(box);
@@ -666,21 +770,25 @@ function openFixedFilterModal(colPrefs, rules, allRecords, onSave) {
     const key = colSel.value;
     const rawVals = (valInput.value || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
     if (!key || rawVals.length === 0) return;
-    const existingRule = working.find(function (r) { return r.key === key; });
+    const existingRule = working.rules.find(function (r) { return r.key === key; });
     if (existingRule) {
       rawVals.forEach(function (v) {
         if (!existingRule.values.includes(v)) existingRule.values.push(v);
       });
     } else {
-      working.push({ key: key, values: rawVals });
+      working.rules.push({ key: key, values: rawVals });
     }
     valInput.value = '';
     renderRules();
   };
 
   backdrop.querySelector('[data-act="reset-default"]').onclick = function () {
-    const def = DEFAULT_FIXED_FILTERS.map(function (r) { return { key: r.key, values: r.values.slice() }; });
-    working.splice(0, working.length, ...def);
+    const def = cloneFixedConfig(meta.defaults);
+    working.mode = def.mode;
+    working.rules = def.rules;
+    modeBtns.forEach(function (b) {
+      b.classList.toggle('active', b.getAttribute('data-mode') === working.mode);
+    });
     renderRules();
   };
   backdrop.onclick = function (e) { if (e.target === backdrop) backdrop.remove(); };
@@ -688,8 +796,8 @@ function openFixedFilterModal(colPrefs, rules, allRecords, onSave) {
     b.onclick = function () { backdrop.remove(); };
   });
   backdrop.querySelector('[data-act="save"]').onclick = function () {
-    saveFixedFilters(working);
-    if (onSave) onSave(working);
+    saveFixedFilterConfig(serviceId, working);
+    if (onSave) onSave(cloneFixedConfig(working));
     backdrop.remove();
   };
 }
@@ -699,25 +807,16 @@ function closeActiveFilterPopup() {
   if (pop) pop.remove();
 }
 
-function createMonitoringTiketViewer(container, initialRecords) {
+function createMonitoringTiketViewer(container, initialRecords, serviceId) {
+  const svcKey = serviceId || 'monitoring_tiket';
   let allRecords = Array.isArray(initialRecords) ? initialRecords : [];
   let colPrefs = mergeDiscoveredFields(loadColumnPrefs(), allRecords);
-  let fixedFilters = loadFixedFilters();
-  let filters = {}; // { key: Set<string> }
+  let fixedConfig = loadFixedFilterConfig(svcKey);
+  let fixedActive = true;
+  let filters = {}; // filter manual per kolom (selalu AND)
   let sortState = { key: null, dir: 'asc' };
   let timerId = null;
   const fetchTimeMs = { value: Date.now() };
-
-  function applyFixedFilters() {
-    filters = {};
-    fixedFilters.forEach(function (rule) {
-      if (rule && rule.key && Array.isArray(rule.values) && rule.values.length > 0) {
-        filters[rule.key] = new Set(rule.values);
-      }
-    });
-  }
-
-  applyFixedFilters();
 
   container.innerHTML =
     '<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid #e2e8f0;background:#fff;flex-wrap:wrap;gap:8px;">' +
@@ -726,27 +825,50 @@ function createMonitoringTiketViewer(container, initialRecords) {
         '<button class="btn-light btn-xs" data-role="clear-filters" style="display:none;color:#dc2626;">Reset Semua Filter</button>' +
       '</div>' +
       '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-        '<button class="btn-light btn-xs" data-role="manage-fixed">★ Filter Fixed (<span data-role="fixed-cnt">0</span>)</button>' +
+        '<button class="btn-light btn-xs" data-role="manage-fixed">★ Filter Fixed (<span data-role="fixed-info">-</span>)</button>' +
         '<button class="btn-light btn-xs" data-role="manage-cols">⋮⋮ Atur Kolom</button>' +
-        '<button class="btn-light btn-xs" data-role="export-csv">Export CSV</button>' +
+        '<button class="btn-light btn-xs" data-role="export-pure" title="Semua data + masking saja (tanpa filter/sort)">Export Murni</button>' +
+        '<button class="btn-light btn-xs" data-role="export-json" title="Unduh raw JSON semua data">Export JSON</button>' +
+        '<button class="btn-red btn-xs" data-role="export-custom" title="Export sesuai view saat ini (filter, sort, kolom aktif)">Export Custom</button>' +
       '</div>' +
     '</div>' +
     '<div class="table-wrap" style="max-height:540px;overflow:auto;" data-role="table-host"></div>';
 
   const countEl = container.querySelector('[data-role="count"]');
-  const fixedCntEl = container.querySelector('[data-role="fixed-cnt"]');
+  const fixedInfoEl = container.querySelector('[data-role="fixed-info"]');
   const clearBtn = container.querySelector('[data-role="clear-filters"]');
   const tableHost = container.querySelector('[data-role="table-host"]');
 
   function updateFixedBadge() {
-    fixedCntEl.textContent = String(fixedFilters.length);
+    if (!fixedActive || fixedConfig.rules.length === 0) {
+      fixedInfoEl.textContent = 'OFF';
+      return;
+    }
+    fixedInfoEl.textContent = fixedConfig.mode + ': ' + fixedConfig.rules.length;
+  }
+
+  function matchesFixedRules(raw) {
+    if (!fixedActive || fixedConfig.rules.length === 0) return true;
+    const isOr = fixedConfig.mode === 'OR';
+    for (let i = 0; i < fixedConfig.rules.length; i++) {
+      const rule = fixedConfig.rules[i];
+      const rawVal = raw ? raw[rule.key] : '';
+      const val = String((rawVal != null && rawVal !== '') ? rawVal : '(Kosong)').trim();
+      const hit = rule.values.some(function (v) {
+        return String(v).trim().toLowerCase() === val.toLowerCase();
+      });
+      if (isOr && hit) return true;
+      if (!isOr && !hit) return false;
+    }
+    return !isOr;
   }
 
   function getFilteredRecords() {
-    const keys = Object.keys(filters);
+    const manualKeys = Object.keys(filters);
     let out = allRecords.filter(function (raw) {
-      for (let i = 0; i < keys.length; i++) {
-        const k = keys[i];
+      if (!matchesFixedRules(raw)) return false;
+      for (let i = 0; i < manualKeys.length; i++) {
+        const k = manualKeys[i];
         const allowed = filters[k];
         if (!allowed) continue;
         const rawVal = raw ? raw[k] : '';
@@ -774,7 +896,6 @@ function createMonitoringTiketViewer(container, initialRecords) {
       return;
     }
     const nowMs = Date.now();
-    // 1. Live count-DOWN (Sisa Waktu Respon)
     const downNodes = tableHost.querySelectorAll('.mt-timer[data-countdown-end]');
     for (let i = 0; i < downNodes.length; i++) {
       const el = downNodes[i];
@@ -789,7 +910,6 @@ function createMonitoringTiketViewer(container, initialRecords) {
       el.textContent = formatDurationSec(rem);
       el.classList.toggle('warn', rem <= 900);
     }
-    // 2. Live count-UP (Total Waktu Ticketing / Durasi Penyelesaian)
     const upNodes = tableHost.querySelectorAll('.mt-timer[data-countup-start]');
     for (let i = 0; i < upNodes.length; i++) {
       const el = upNodes[i];
@@ -907,18 +1027,18 @@ function createMonitoringTiketViewer(container, initialRecords) {
     };
     pop.querySelector('[data-act="pin-fixed"]').onclick = function () {
       const vals = Array.from(selected);
-      const existing = fixedFilters.find(function (r) { return r.key === colKey; });
+      const existing = fixedConfig.rules.find(function (r) { return r.key === colKey; });
       if (vals.length === 0 || vals.length === allValues.length) {
-        fixedFilters = fixedFilters.filter(function (r) { return r.key !== colKey; });
+        fixedConfig.rules = fixedConfig.rules.filter(function (r) { return r.key !== colKey; });
       } else if (existing) {
         existing.values = vals;
       } else {
-        fixedFilters.push({ key: colKey, values: vals });
+        fixedConfig.rules.push({ key: colKey, values: vals });
       }
-      saveFixedFilters(fixedFilters);
+      fixedActive = true;
+      saveFixedFilterConfig(svcKey, fixedConfig);
       updateFixedBadge();
-      if (selected.size === allValues.length) delete filters[colKey];
-      else filters[colKey] = selected;
+      delete filters[colKey];
       renderTable();
       closeActiveFilterPopup();
     };
@@ -938,8 +1058,8 @@ function createMonitoringTiketViewer(container, initialRecords) {
     updateFixedBadge();
     const visibleCols = colPrefs.filter(function (c) { return c.visible; });
     const rows = getFilteredRecords();
-    const activeFilterCount = Object.keys(filters).length;
-    clearBtn.style.display = activeFilterCount > 0 ? 'inline-block' : 'none';
+    const hasFilter = (fixedActive && fixedConfig.rules.length > 0) || Object.keys(filters).length > 0;
+    clearBtn.style.display = hasFilter ? 'inline-block' : 'none';
     countEl.innerHTML = 'Menampilkan <strong>' + rows.length + '</strong> dari <strong>' + allRecords.length + '</strong> baris (' + visibleCols.length + ' kolom aktif)';
 
     if (allRecords.length === 0) {
@@ -968,7 +1088,6 @@ function createMonitoringTiketViewer(container, initialRecords) {
         if (c.key === 'statusName') {
           return '<td style="white-space:nowrap;">' + renderStatusBadge(val) + '</td>';
         }
-        // Live Count-DOWN untuk Sisa Waktu Respon
         if (c.key === 'surplusProcessTime') {
           if (closed) {
             return '<td style="white-space:nowrap;"><span class="mt-timer warn" data-closed="1">0</span></td>';
@@ -981,7 +1100,6 @@ function createMonitoringTiketViewer(container, initialRecords) {
             return '<td style="white-space:nowrap;" title="' + escapeHtml(String(val)) + '"><span class="mt-timer' + warn + '" data-countdown-end="' + endMs + '" data-closed="0">' + formatDurationSec(rem) + '</span></td>';
           }
         }
-        // Live Count-UP untuk Total Waktu Ticketing (durasi penyelesaian)
         if (c.key === 'totalDurationStr') {
           if (closed) {
             return '<td style="white-space:nowrap;"><span class="mt-timer" data-closed="1">' + escapeHtml(String(val)) + '</span></td>';
@@ -1036,18 +1154,25 @@ function createMonitoringTiketViewer(container, initialRecords) {
     });
   };
   container.querySelector('[data-role="manage-fixed"]').onclick = function () {
-    openFixedFilterModal(colPrefs, fixedFilters, allRecords, function (updated) {
-      fixedFilters = updated;
-      applyFixedFilters();
+    openFixedFilterModal(svcKey, colPrefs, fixedConfig, function (updated) {
+      fixedConfig = updated;
+      fixedActive = true;
       renderTable();
     });
   };
   container.querySelector('[data-role="clear-filters"]').onclick = function () {
     filters = {};
+    fixedActive = false;
     renderTable();
   };
-  container.querySelector('[data-role="export-csv"]').onclick = function () {
-    exportMonitoringTiketCsv(getFilteredRecords(), 'monitoring-tiket-' + getTodayDateStr() + '.csv', colPrefs);
+  container.querySelector('[data-role="export-pure"]').onclick = function () {
+    exportMonitoringTiketPureCsv(allRecords, svcKey + '-murni-' + getTodayDateStr() + '.csv');
+  };
+  container.querySelector('[data-role="export-json"]').onclick = function () {
+    exportMonitoringTiketJson(allRecords, svcKey + '-' + getTodayDateStr() + '.json');
+  };
+  container.querySelector('[data-role="export-custom"]').onclick = function () {
+    exportMonitoringTiketCsv(getFilteredRecords(), svcKey + '-custom-' + getTodayDateStr() + '.csv', colPrefs);
   };
 
   renderTable();
@@ -1057,7 +1182,8 @@ function createMonitoringTiketViewer(container, initialRecords) {
       allRecords = Array.isArray(records) ? records : [];
       fetchTimeMs.value = Date.now();
       colPrefs = mergeDiscoveredFields(colPrefs, allRecords);
-      applyFixedFilters(); // selalu otomatis aktifkan Filter Fixed setiap selesai tarik data
+      filters = {};
+      fixedActive = true; // otomatis aktifkan Filter Fixed (AND / OR) setiap selesai tarik data
       renderTable();
     },
     getFiltered: getFilteredRecords,
@@ -1067,14 +1193,17 @@ function createMonitoringTiketViewer(container, initialRecords) {
   };
 }
 
-function renderMonitoringTiketLogViewer(container, parsedJson) {
+function renderMonitoringTiketLogViewer(container, parsedJson, meta) {
   const extracted = extractRecordsFromResponse(parsedJson);
-  createMonitoringTiketViewer(container, extracted.records);
+  createMonitoringTiketViewer(container, extracted.records, (meta && meta.tarikan_id) || 'monitoring_tiket');
 }
 
 function mountMonitoringTiketPane(pane, cfg) {
   const today = getTodayDateStr();
   const svcId = cfg.id;
+  const defaultStatusList = (cfg.payload_template && Array.isArray(cfg.payload_template.statusList))
+    ? cfg.payload_template.statusList
+    : (svcId === 'monitoring_tiket_pending' ? [2] : null);
   let viewer = null;
 
   pane.innerHTML =
@@ -1082,7 +1211,7 @@ function mountMonitoringTiketPane(pane, cfg) {
       '<div class="jms-topbar" style="flex-wrap:wrap;gap:10px;">' +
         '<div class="awb-title-group">' +
           '<span class="awb-title">' + escapeHtml(cfg.name || 'Monitoring Tiket') + '</span>' +
-          '<span class="status-tag">POST workOrder/page</span>' +
+          '<span class="status-tag">' + (defaultStatusList ? 'POST workOrder/page (statusList: ' + JSON.stringify(defaultStatusList) + ')' : 'POST workOrder/page') + '</span>' +
         '</div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">' +
           '<label style="font-size:0.78rem;color:#475569;">Mulai <input type="date" id="mt-start-' + svcId + '" class="input-sm" value="' + today + '" style="width:auto;" /></label>' +
@@ -1091,7 +1220,7 @@ function mountMonitoringTiketPane(pane, cfg) {
           '<button class="btn-red" id="mt-run-' + svcId + '">Tarik Semua Data</button>' +
         '</div>' +
       '</div>' +
-      '<div id="mt-status-' + svcId + '" style="padding:8px 14px;font-size:0.8rem;color:#64748b;border-bottom:1px solid #e2e8f0;background:#f8fafc;">Siap menarik seluruh data Monitoring Tiket (full pagination, default size 100, 99 field aktif + Filter Fixed otomatis).</div>' +
+      '<div id="mt-status-' + svcId + '" style="padding:8px 14px;font-size:0.8rem;color:#64748b;border-bottom:1px solid #e2e8f0;background:#f8fafc;">Siap menarik seluruh data ' + escapeHtml(cfg.name || 'Monitoring Tiket') + ' (full pagination, default size 100, Filter Fixed ' + (svcId === 'monitoring_tiket_pending' ? 'OR' : 'AND') + ').</div>' +
       '<div id="mt-result-' + svcId + '"><div class="empty-state">Klik "Tarik Semua Data" untuk memulai.</div></div>' +
     '</div>';
 
@@ -1121,7 +1250,13 @@ function mountMonitoringTiketPane(pane, cfg) {
 
     try {
       while (true) {
-        const payload = buildMonitoringTiketPayload({ current: current, size: size, startDate: startDate, endDate: endDate });
+        const payload = buildMonitoringTiketPayload({
+          current: current,
+          size: size,
+          startDate: startDate,
+          endDate: endDate,
+          statusList: defaultStatusList,
+        });
         if (!firstPayload) firstPayload = payload;
         statusEl.textContent = 'Menarik halaman ' + current + ' (size ' + size + ')... terkumpul ' + allRecords.length + (total !== null ? ' / ' + total : '') + ' data.';
 
@@ -1148,7 +1283,7 @@ function mountMonitoringTiketPane(pane, cfg) {
       const elapsed = Math.round(performance.now() - t0);
       statusEl.textContent = 'Selesai: ' + allRecords.length + ' data terkumpul dari ' + current + ' halaman dalam ' + elapsed + ' ms.';
 
-      if (!viewer) viewer = createMonitoringTiketViewer(resultEl, allRecords);
+      if (!viewer) viewer = createMonitoringTiketViewer(resultEl, allRecords, svcId);
       else viewer.setRecords(allRecords);
 
       if (typeof recordTarikanLog === 'function') {
@@ -1177,7 +1312,7 @@ function mountMonitoringTiketPane(pane, cfg) {
           renderer: 'monitoring_tiket',
           method: cfg.method || 'POST',
           url: targetUrl,
-          request_payload: JSON.stringify(firstPayload || buildMonitoringTiketPayload({ current: 1, size: size, startDate: startDate, endDate: endDate })),
+          request_payload: JSON.stringify(firstPayload || buildMonitoringTiketPayload({ current: 1, size: size, startDate: startDate, endDate: endDate, statusList: defaultStatusList })),
           response_json: JSON.stringify({ error: err.message }),
           keywords_summary: startDate + ' s/d ' + endDate + ' (ERROR)',
           http_status: lastHttpStatus,
