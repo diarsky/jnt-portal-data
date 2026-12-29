@@ -324,6 +324,8 @@ function renderLogDetailPanel(detail) {
 
   if (detail.renderer === 'jms_tracking' && parsedJson && typeof renderJmsLogViewer === 'function') {
     renderJmsLogViewer(body, parsedJson, detail.keywords_summary);
+  } else if (detail.renderer === 'monitoring_tiket' && parsedJson && typeof renderMonitoringTiketLogViewer === 'function') {
+    renderMonitoringTiketLogViewer(body, parsedJson);
   } else {
     const pretty = parsedJson ? JSON.stringify(parsedJson, null, 2) : detail.response_json;
     body.innerHTML = buildSmartTableFromJson(parsedJson, pretty);
@@ -483,6 +485,8 @@ function mountServicePane(cfg) {
 
   if (cfg.renderer === 'jms_tracking' && typeof mountJmsTrackingPane === 'function') {
     mountJmsTrackingPane(pane, cfg);
+  } else if (cfg.renderer === 'monitoring_tiket' && typeof mountMonitoringTiketPane === 'function') {
+    mountMonitoringTiketPane(pane, cfg);
   } else {
     mountUniversalPane(pane, cfg);
   }
