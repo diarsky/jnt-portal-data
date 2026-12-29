@@ -1,10 +1,12 @@
 package main
 
 import (
+	"compress/gzip"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -18,7 +20,7 @@ import (
 )
 
 // Ubah versi / timestamp di bawah ini setiap kali update kode
-const appVersion = "v5.0.0 — 2026-12-27 15:00 WIB"
+const appVersion = "v5.0.1 — 2026-12-29 15:23 WIB"
 
 //go:embed web/*
 var webFiles embed.FS
@@ -49,11 +51,15 @@ func verifyAdminToken(r *http.Request) (string, error) {
 		return "", err
 	}
 	req.Header.Set("accept", "application/json, text/plain, */*")
+	req.Header.Set("accept-language", "en-US,en;q=0.9,id;q=0.8")
 	req.Header.Set("authtoken", token)
 	req.Header.Set("lang", "ID")
 	req.Header.Set("langtype", "ID")
+	req.Header.Set("origin", "https://jms.jntexpress.id")
+	req.Header.Set("referer", "https://jms.jntexpress.id/")
 	req.Header.Set("routename", "checkToken")
 	req.Header.Set("timezone", "GMT+0700")
+	req.Header.Set("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
 
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
@@ -62,15 +68,34 @@ func verifyAdminToken(r *http.Request) (string, error) {
 	}
 	defer resp.Body.Close()
 
+	var reader io.Reader = resp.Body
+	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		gz, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			return "", fmt.Errorf("gagal decode gzip checkToken (HTTP %d): %v", resp.StatusCode, err)
+		}
+		defer gz.Close()
+		reader = gz
+	}
+
+	rawBytes, err := io.ReadAll(reader)
+	if err != nil {
+		return "", fmt.Errorf("gagal membaca respons checkToken (HTTP %d): %v", resp.StatusCode, err)
+	}
+
 	var body struct {
-		Code int  `json:"code"`
-		Succ bool `json:"succ"`
-		Data bool `json:"data"`
-		Fail bool `json:"fail"`
+		Code int    `json:"code"`
+		Succ bool   `json:"succ"`
+		Data bool   `json:"data"`
+		Fail bool   `json:"fail"`
 		Msg  string `json:"msg"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return "", errors.New("respons checkToken tidak valid")
+	if err := json.Unmarshal(rawBytes, &body); err != nil {
+		snippet := strings.TrimSpace(string(rawBytes))
+		if len(snippet) > 180 {
+			snippet = snippet[:180] + "..."
+		}
+		return "", fmt.Errorf("respons checkToken tidak valid (HTTP %d): %s", resp.StatusCode, snippet)
 	}
 	if body.Code != 1 || !body.Succ || !body.Data || body.Fail {
 		tokenCacheMu.Lock()
