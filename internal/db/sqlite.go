@@ -11,6 +11,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const jmsGatewayBase = "https://jmsgw.jntexpress.id"
+
 type FieldDef struct {
 	Key         string `json:"key"`
 	Label       string `json:"label"`
@@ -24,7 +26,7 @@ type TarikanConfig struct {
 	Name            string            `json:"name"`
 	Category        string            `json:"category"`
 	Description     string            `json:"description"`
-	Renderer        string            `json:"renderer"` // "auth_check", "jms_tracking", "universal"
+	Renderer        string            `json:"renderer"` // "auth_check", "jms_tracking", "monitoring_tiket", "universal"
 	Method          string            `json:"method"`   // "GET", "POST"
 	URL             string            `json:"url"`
 	Headers         map[string]string `json:"headers"`
@@ -73,7 +75,7 @@ func NewSQLiteStore(dbPath string) (*SQLiteStore, error) {
 	if err := s.migrate(); err != nil {
 		return nil, err
 	}
-	if err := s.seedIfEmpty(); err != nil {
+	if err := s.ensureDefaultSeeds(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -141,15 +143,17 @@ func (s *SQLiteStore) nowWIB() string {
 	return time.Now().In(s.loc).Format("2006-01-02 15:04:05") + " WIB"
 }
 
-func (s *SQLiteStore) seedIfEmpty() error {
-	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM tarikan`).Scan(&count); err != nil {
-		return err
-	}
-	if count > 0 {
-		return nil
-	}
+// ensureDefaultSeeds selalu memastikan seluruh layanan bawaan sistem tersedia
+// (baik pada database baru maupun saat redeploy/migrasi tanpa menimpa layanan custom).
+func (s *SQLiteStore) ensureDefaultSeeds() error {
 	for _, cfg := range defaultSeeds() {
+		var exists int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM tarikan WHERE id = ?`, cfg.ID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists > 0 {
+			continue
+		}
 		if err := s.upsertInternal(cfg, true); err != nil {
 			return err
 		}
@@ -401,7 +405,7 @@ func defaultSeeds() []TarikanConfig {
 			Description: "Validasi keaktifan authtoken 32 karakter ke gateway JMS (/authn/checkToken).",
 			Renderer:    "auth_check",
 			Method:      "GET",
-			URL:         "https://jmsgw.jntexpress.id/authn/checkToken",
+			URL:         jmsGatewayBase + "/authn/checkToken",
 			Headers: map[string]string{
 				"accept":    "application/json, text/plain, */*",
 				"lang":      "ID",
@@ -428,7 +432,7 @@ func defaultSeeds() []TarikanConfig {
 			Description: "Lacak alur scan, waktu upload, popup detail droppoint/sprinter, dan status TTD untuk banyak resi.",
 			Renderer:    "jms_tracking",
 			Method:      "POST",
-			URL:         "https://jmsgw.jntexpress.id/operatingplatform/podTrackingNew/inner/query/keywordList",
+			URL:         jmsGatewayBase + "/operatingplatform/podTrackingNew/inner/query/keywordList",
 			Headers: map[string]string{
 				"accept":         "application/json, text/plain, */*",
 				"content-type":   "application/json;charset=UTF-8",
@@ -465,6 +469,66 @@ func defaultSeeds() []TarikanConfig {
 					Type:        "text",
 					Default:     "1",
 					Placeholder: "1",
+				},
+			},
+			Protected: true,
+		},
+		{
+			ID:          "monitoring_tiket",
+			Name:        "Monitoring Tiket (workOrder/page)",
+			Category:    "MONITORING",
+			Description: "Monitoring Tiket workOrder/page dengan full pagination, default size 100, 54 field masking, filter kolom, badge status, dan countdown live.",
+			Renderer:    "monitoring_tiket",
+			Method:      "POST",
+			URL:         jmsGatewayBase + "/servicequality/workOrder/page",
+			Headers: map[string]string{
+				"accept":         "application/json, text/plain, */*",
+				"content-type":   "application/json;charset=UTF-8",
+				"lang":           "ID",
+				"langtype":       "ID",
+				"routename":      "ordinaryOrder",
+				"routernamelist": "%E6%9C%8D%E5%8A%A1%E8%B4%A8%E9%87%8F%3E%E5%AE%A2%E6%9C%8D%3E%E5%B7%A5%E5%8D%95%E7%AE%A1%E7%90%86%3E%E6%99%AE%E9%80%9A%E5%B7%A5%E5%8D%95%E7%AE%A1%E7%90%86",
+				"timezone":       "GMT+0700",
+			},
+			PayloadTemplate: map[string]any{
+				"current":                1,
+				"size":                   "{{size}}",
+				"otherType":              0,
+				"orderNoList":            []any{},
+				"timeType":               1,
+				"searchTime":             []string{"{{startDate}} 00:00:00", "{{endDate}} 23:59:59"},
+				"registrationStartTime":  "{{startDate}} 00:00:00",
+				"registrationEndTime":    "{{endDate}} 23:59:59",
+				"pickCustomerCode":       []any{},
+				"orderSourceCodeList":    []any{},
+				"orderSourceIncludeFlag": 1,
+				"oderType":               1,
+				"numberType":             1,
+				"type":                   "1",
+				"appealStatus":           []any{},
+				"countryId":              "1",
+			},
+			Fields: []FieldDef{
+				{
+					Key:         "size",
+					Label:       "Size per Halaman",
+					Type:        "number",
+					Default:     "100",
+					Placeholder: "100",
+				},
+				{
+					Key:         "startDate",
+					Label:       "Tanggal Mulai",
+					Type:        "text",
+					Default:     "",
+					Placeholder: "YYYY-MM-DD",
+				},
+				{
+					Key:         "endDate",
+					Label:       "Tanggal Selesai",
+					Type:        "text",
+					Default:     "",
+					Placeholder: "YYYY-MM-DD",
 				},
 			},
 			Protected: true,
